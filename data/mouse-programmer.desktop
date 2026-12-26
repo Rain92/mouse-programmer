@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mouse Programmer
+Comment=Program the side buttons of your mouse
+Exec=mouse-programmer
+Icon=mouse-programmer
+Categories=Settings;HardwareSettings;
+Keywords=mouse;buttons;shortcuts;macro;dpi;e-yooso;redragon;utechsmart;

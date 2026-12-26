@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mouse-programmer"
+version = "0.1.0"
+description = "Program the side buttons of 12-button MMO mice on Linux"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = ["PySide6>=6.6"]
+
+[project.scripts]
+mouse-programmer = "mouse_programmer.__main__:main"
+
+[tool.setuptools]
+packages = ["mouse_programmer", "mouse_programmer.drivers"]
+
+[tool.setuptools.package-data]
+mouse_programmer = ["qml/*", "*.svg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
