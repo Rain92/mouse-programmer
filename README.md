@@ -59,6 +59,13 @@ are assumed to be those of the X-39 Pro, whose memory looks the same.
 
 If the stored settings do not look as expected, the program refuses to write.
 
+**What has been tried on a real mouse:** only the E-YOOSO X-39 Pro (`36b7:fd13`) so far. Reading all
+settings works there, and so does giving side buttons a single key, a media key or a shortcut stored
+with the second method described below. Shortcuts stored as macros, the light, DPI stages, the
+buttons other than the side buttons and restoring a backup have only been tested on a simulated
+mouse. The drivers for all other mice have only been tested on simulated ones. Reports of what works
+and what does not are welcome.
+
 **Shortcuts on the X-39 Pro:** a shortcut with modifiers (Ctrl+C) is sent once per press and does not
 repeat while the button is held. The first 20 different ones, counted over all profiles, are stored
 as macros and are over at once. Further ones use a second method, where the mouse holds the keys for
