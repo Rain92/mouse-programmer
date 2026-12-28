@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..actions import Action
 
@@ -39,7 +39,14 @@ class DpiStage:
 @dataclass(frozen=True)
 class DpiSettings:
     stages: tuple[DpiStage, ...]
-    active: int
+    active: int | None  # None, only in Changes: whichever stage the mouse is using
+
+    def on_mouse_using(self, stage: int) -> DpiSettings:
+        """These settings with the stage in use filled in. That one always stays switched on."""
+        if self.active is not None or stage >= len(self.stages):
+            return self
+        stages = [replace(s, enabled=True) if i == stage else s for i, s in enumerate(self.stages)]
+        return DpiSettings(tuple(stages), stage)
 
 
 # effect -> (label, has a colour, has a speed)
@@ -117,8 +124,11 @@ class Driver:
         raise NotImplementedError
 
     def poll(self) -> MouseState | None:
-        """The new state if buttons on the mouse switched the profile or DPI stage, else None."""
-        return None
+        """The new state if buttons on the mouse switched the profile or DPI stage, else None.
+
+        Raises MouseGone if the connection is dead.
+        """
+        raise NotImplementedError
 
     def apply(self, changes: Changes, backup: Callable[[Snapshot], None]) -> MouseState:
         """Store `changes` on the mouse, check them by reading back and return the new state.

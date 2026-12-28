@@ -27,16 +27,18 @@ class Backup:
 
 
 class BackupStore:
-    """The backups of one mouse model."""
+    """The backups of one mouse model, which may have several USB IDs (cable and wireless)."""
 
-    def __init__(self, usb_id: str, root: Path | None = None):
+    def __init__(self, usb_ids: tuple[str, ...], root: Path | None = None):
         base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        self.folder = (root or base / "mouse-programmer/backups") / usb_id.replace(":", "-")
+        self.folders = [(root or base / "mouse-programmer/backups") / usb_id.replace(":", "-")
+                        for usb_id in usb_ids]
 
     def save(self, snapshot: Snapshot) -> Path:
-        self.folder.mkdir(parents=True, exist_ok=True)
+        folder = self.folders[0]
+        folder.mkdir(parents=True, exist_ok=True)
         now = datetime.now()
-        path = self.folder / f"{now:%Y-%m-%dT%H-%M-%S.%f}.json"
+        path = folder / f"{now:%Y-%m-%dT%H-%M-%S.%f}.json"
         path.write_text(json.dumps({"time": now.isoformat(), "data": snapshot}, indent=1))
         for old in self.list()[KEEP:]:
             old.path.unlink(missing_ok=True)
@@ -45,7 +47,7 @@ class BackupStore:
     def list(self) -> list[Backup]:
         """Newest first."""
         found = []
-        for path in self.folder.glob("*.json"):
+        for path in (path for folder in self.folders for path in folder.glob("*.json")):
             try:
                 found.append(Backup(path, datetime.strptime(path.stem, "%Y-%m-%dT%H-%M-%S.%f")))
             except ValueError:

@@ -343,15 +343,22 @@ class RedragonDriver(Driver):
                 macro_writes[n] = _trim_macro(wanted).ljust(MACRO_SIZE, b"\0")
         fields = [(_entry_address(p, slot), BUTTON_SIZE)
                   for p in range(len(PROFILES)) for slot in self._slots]
+        writes = []
         if self._variant.dpi_step:
             for base in PROFILES:
-                fields.append((base + ACTIVE_STAGE, 1))
-                fields += [(base + STAGES + i * STAGE_SIZE, 5)
-                           for i in range(settings[base + STAGE_COUNT])]
+                # The number of stages is not changed by this program, only by others. The stage
+                # in use has to be one that exists and is on, or the pointer stops moving.
+                count = min(settings[base + STAGE_COUNT], self._settings[base + STAGE_COUNT])
+                stages = [base + STAGES + i * STAGE_SIZE for i in range(count)]
+                active = settings[base + ACTIVE_STAGE]
+                if active >= count:
+                    active = next((i for i, at in enumerate(stages) if settings[at]), None)
+                if active is not None:
+                    writes.append((base + ACTIVE_STAGE, bytes([active])))
+                    fields += [(at, 5) for at in stages]
         if self._variant.effects:
             fields += [(LIGHT + p * LIGHT_SIZE, LIGHT_SIZE) for p in range(len(PROFILES))]
-        writes = [(at, settings[at:at + size]) for at, size in fields
-                  if settings[at:at + size] != self._settings[at:at + size]]
+        writes += [(at, settings[at:at + size]) for at, size in fields]
         return self._store(macro_writes, writes, backup)
 
     def _store(self, macro_writes: dict[int, bytes], writes: list[tuple[int, bytes]],
@@ -447,6 +454,7 @@ class RedragonDriver(Driver):
     def _encode_dpi(self, profile: int, dpi: DpiSettings) -> list[tuple[int, bytes]]:
         base = PROFILES[profile]
         count = self._settings[base + STAGE_COUNT]
+        dpi = dpi.on_mouse_using(self._settings[base + ACTIVE_STAGE])
         # Without a usable stage these mice stop moving the pointer altogether.
         if len(dpi.stages) != count or not 0 <= dpi.active < count \
                 or not dpi.stages[dpi.active].enabled:
@@ -461,7 +469,6 @@ class RedragonDriver(Driver):
                 data = value + value  # same speed in both directions
             writes.append((at, bytes([stage.enabled]) + data))
         return writes
-
 
     def _encode_light(self, profile: int, light: Light) -> bytes:
         """Changes only what differs, so that values set by other software survive."""

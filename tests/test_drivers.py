@@ -227,6 +227,26 @@ def test_dpi_round_trip():
     assert driver.apply(Changes(dpi={1: wanted}), forget).dpi[1] == wanted
 
 
+@pytest.mark.parametrize("saved_on, expected", [
+    ((1, 1, 1, 1, 1), 0),   # the saved stage 5 is gone, so the first one is used
+    ((0, 0, 1, 1, 1), 2),
+    ((0, 0, 0, 1, 1), 1),   # none of the saved ones can be used: left as it is
+])
+def test_restoring_more_dpi_stages_than_there_are(saved_on, expected):
+    mouse, driver = x39()
+    for i, on in enumerate(saved_on):
+        mouse.memory[0x44 + 6 * i] = on
+    mouse.memory[0x42] = 4
+    driver.load()
+    snapshot = driver.snapshot()
+    for i in range(5):
+        mouse.memory[0x44 + 6 * i] = 1
+    mouse.memory[0x40], mouse.memory[0x42] = 3, 1
+    dpi = driver.restore(snapshot, forget).dpi[0]
+    assert len(dpi.stages) == 3 and dpi.active == expected and dpi.stages[expected].enabled
+    assert driver.load().dpi[0] == dpi
+
+
 def test_disabling_the_dpi_stage_in_use_is_refused():
     mouse, driver = x39()
     stages = tuple(DpiStage(False, 800) for _ in range(5))

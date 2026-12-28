@@ -21,8 +21,8 @@ Polling rate and long macros are left alone.
 
 ## Install
 
-Needs Python 3.11+ and PySide6 (`sudo pacman -S pyside6` on Arch; `install.sh` names the packages
-for other distributions).
+Needs Python 3.11+ and PySide6 6.7+ (`sudo pacman -S pyside6` on Arch; `install.sh` names the
+packages for other distributions).
 
 ```sh
 git clone https://github.com/Rain92/mouse-programmer && cd mouse-programmer

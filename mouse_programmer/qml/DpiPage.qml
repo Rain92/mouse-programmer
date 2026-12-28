@@ -55,7 +55,8 @@ ColumnLayout {
                     text: row.stage.dpi
                     color: Theme.text
                     font { pixelSize: 19; weight: Font.DemiBold }
-                    validator: IntValidator { bottom: 1; top: 99999 }
+                    // digits only: a thousands separator would be taken for a decimal point
+                    validator: RegularExpressionValidator { regularExpression: /[0-9]{1,5}/ }
                     Accessible.name: "DPI of stage " + (row.index + 1)
                     background: Rectangle {
                         anchors { bottom: parent.bottom; bottomMargin: 2 }
@@ -70,6 +71,8 @@ ColumnLayout {
                         if (Number(text) !== row.stage.dpi) page.backend.setDpi(row.index, value)
                         text = Qt.binding(() => row.stage.dpi)
                     }
+                    onActiveFocusChanged: if (!activeFocus && text === "")
+                        text = Qt.binding(() => row.stage.dpi)
                 }
                 Item {
                     Layout.fillWidth: true

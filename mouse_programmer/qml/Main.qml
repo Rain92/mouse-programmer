@@ -11,6 +11,7 @@ ApplicationWindow {
     readonly property var pages: ["keys", ...(backend.hasLight ? ["light"] : []),
                                   ...(backend.hasDpi ? ["dpi"] : [])]
     property string page: "keys"
+    property bool closeOnceSaved: false
 
     width: 1240
     height: 800
@@ -23,10 +24,26 @@ ApplicationWindow {
     onActiveChanged: active ? backend.refreshLayout() : backend.stopRecording()
     onPagesChanged: if (!pages.includes(page)) page = "keys"
     onPageChanged: backend.stopRecording()
+    onClosing: close => {
+        if (backend.changeCount === 0) return
+        close.accepted = false
+        if (backend.status === "saving") closeOnceSaved = true
+        else leaving.open()
+    }
 
     Connections {
         target: window.backend
-        function onMessage(text, isError) { toast.show(text, isError) }
+        function onMessage(text, isError) {
+            toast.show(text, isError)
+            if (isError) window.closeOnceSaved = false
+        }
+        function onSaved() { if (window.closeOnceSaved) window.close() }
+    }
+    Timer {  // the layout can be switched while the window has the focus
+        interval: 1000
+        repeat: true
+        running: window.active
+        onTriggered: window.backend.watchLayout()
     }
 
     Stage {
@@ -214,37 +231,57 @@ ApplicationWindow {
         }
     }
 
-    Popup {
+    Sheet {
         id: backups
-        anchors.centerIn: Overlay.overlay
-        width: 380
-        padding: 22
-        modal: true
-        background: Rectangle { radius: 16; color: Theme.panel; border.color: Theme.line }
-        contentItem: ColumnLayout {
-            spacing: 8
-            Text {
-                text: "Restore a backup"
-                color: Theme.text
-                font { pixelSize: 20; weight: Font.DemiBold }
-            }
-            Text {
+        title: "Restore a backup"
+        text: "Puts the buttons, light and DPI of all profiles back to how they were before the "
+              + "change made at that time."
+
+        // Not in the click handler: closing the sheet destroys the button that was clicked.
+        function restore(index) {
+            close()
+            window.backend.restoreBackup(index)
+        }
+        Repeater {
+            model: backups.opened ? window.backend.backups : []
+            Btn {
+                required property string modelData
+                required property int index
                 Layout.fillWidth: true
-                Layout.bottomMargin: 6
-                text: "Puts the buttons, light and DPI of all profiles back to how they were "
-                      + "before the change made at that time."
-                color: Theme.dim
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
+                text: modelData
+                onClicked: backups.restore(index)
             }
-            Repeater {
-                model: backups.opened ? window.backend.backups : []
-                Btn {
-                    required property string modelData
-                    required property int index
-                    Layout.fillWidth: true
-                    text: modelData
-                    onClicked: { backups.close(); window.backend.restoreBackup(index) }
+        }
+    }
+
+    Sheet {
+        id: leaving
+        readonly property int count: window.backend.changeCount
+        title: "Save your changes?"
+        text: (count === 1 ? "1 change is" : count + " changes are") + " not on the mouse yet."
+              + (window.backend.status === "ready" ? ""
+                 : " The mouse is not connected right now, so saving has to wait.")
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Btn { text: "Cancel"; onClicked: leaving.close() }
+            Item { Layout.fillWidth: true }
+            Btn {
+                text: "Discard"
+                onClicked: {
+                    leaving.close()
+                    window.backend.discard()
+                    window.close()
+                }
+            }
+            Btn {
+                primary: true
+                text: "Save"
+                enabled: window.backend.status === "ready"
+                onClicked: {
+                    leaving.close()
+                    window.closeOnceSaved = true
+                    window.backend.save()
                 }
             }
         }

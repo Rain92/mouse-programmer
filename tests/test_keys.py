@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from mouse_programmer import actions as a
@@ -51,6 +53,22 @@ def test_kde_configuration(tmp_path):
     assert keys._kde_layouts(path) == [Layout("de", "neo"), Layout("de")]
     path.write_text("[Layout]\nLayoutList=de\nUse=false\n")
     assert keys._kde_layouts(path) == []
+
+
+@pytest.mark.parametrize("recent, index", [
+    ("[('xkb', 'de+neo'), ('xkb', 'us')]", 1), ("[('xkb', 'us')]", 0),
+    ("[('ibus', 'anthy'), ('xkb', 'us')]", None), ("@a(ss) []", None),
+])
+def test_gnome_configuration(monkeypatch, recent, index):
+    settings = {"sources": "[('xkb', 'us'), ('ibus', 'anthy'), ('xkb', 'de+neo')]",
+                "mru-sources": recent}
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+    monkeypatch.setattr(keys.shutil, "which", lambda name: name)
+    monkeypatch.setattr(keys.subprocess, "run", lambda command, **options:
+                        subprocess.CompletedProcess(command, 0, settings[command[-1]]))
+    layouts = keys._gnome_layouts()
+    assert layouts == [Layout("us"), Layout("de", "neo")]
+    assert keys.gnome_active_index(layouts) == index
 
 
 def test_system_configuration(tmp_path):

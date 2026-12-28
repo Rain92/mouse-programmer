@@ -59,6 +59,7 @@ _LETTERS = tuple(range(0x04, 0x1E))
 _DIGITS = tuple(range(0x1E, 0x28))
 _SYMBOLS = (0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x64)
 _US = dict(zip(_LETTERS + _DIGITS + _SYMBOLS, "abcdefghijklmnopqrstuvwxyz1234567890-=[]\\;'`,./<"))
+US_POSITIONS = {char: usage for usage, char in _US.items()}
 
 _DEAD_KEYS = {
     "dead_circumflex": "^", "dead_acute": "´", "dead_grave": "`", "dead_tilde": "~",
@@ -179,6 +180,8 @@ class Keymap:
         if action.kind != "keys":
             return []
         caps = [self.modifier_label(b) for b in actions.MODIFIERS if action.mods & b]
+        caps += [f"Right {self.modifier_label(left)}" for right, left in actions.RIGHT_HAND.items()
+                 if action.mods & right]
         return caps + ([self.label(action.key)] if action.key else [])
 
     def choices(self) -> list[tuple[int, str]]:
@@ -224,14 +227,28 @@ def _kde_layouts(path: Path) -> list[Layout]:
     return _pair(section.get("layoutlist", ""), section.get("variantlist", ""))
 
 
-def _gnome_layouts() -> list[Layout]:
+def _gnome_sources(key: str) -> list[Layout | None]:
+    """Input sources in a GNOME setting; None stands for one that is not a keyboard layout."""
     try:
-        out = subprocess.run(["gsettings", "get", "org.gnome.desktop.input-sources", "sources"],
+        out = subprocess.run(["gsettings", "get", "org.gnome.desktop.input-sources", key],
                              capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.TimeoutExpired):
         return []
-    return [Layout(*(name.split("+", 1)))
-            for name in re.findall(r"\('xkb',\s*'([^']+)'\)", out)]
+    return [Layout(*name.split("+", 1)) if kind == "xkb" else None
+            for kind, name in re.findall(r"\('([^']+)',\s*'([^']+)'\)", out)]
+
+
+def _gnome_layouts() -> list[Layout]:
+    return [source for source in _gnome_sources("sources") if source]
+
+
+def gnome_active_index(layouts: list[Layout]) -> int | None:
+    """Which of `layouts` GNOME uses now: the most recently used source. None if unknown."""
+    if "GNOME" not in os.environ.get("XDG_CURRENT_DESKTOP", "").upper() \
+            or not shutil.which("gsettings"):
+        return None
+    recent = _gnome_sources("mru-sources")
+    return layouts.index(recent[0]) if recent and recent[0] in layouts else None
 
 
 def _system_layouts(path: Path) -> list[Layout]:

@@ -7,6 +7,17 @@ from dataclasses import dataclass
 # Modifier bits as used by USB HID keyboards.
 CTRL, SHIFT, ALT, SUPER, ALTGR = 0x01, 0x02, 0x04, 0x08, 0x40
 MODIFIERS = (CTRL, SHIFT, ALT, ALTGR, SUPER)  # display order
+# The keys on the right are only met in shortcuts stored by other software. The right Alt key is
+# AltGr, a modifier of its own.
+RIGHT_HAND = {0x10: CTRL, 0x20: SHIFT, 0x80: SUPER}
+
+
+def without_sides(mods: int) -> int:
+    """`mods` with the left-hand modifiers in place of the right-hand ones."""
+    for right, left in RIGHT_HAND.items():
+        if mods & right:
+            mods = mods & ~right | left
+    return mods
 
 
 @dataclass(frozen=True)

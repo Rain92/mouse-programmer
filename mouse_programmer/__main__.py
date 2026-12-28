@@ -39,7 +39,7 @@ def print_settings() -> int:
     from .keys import Keymap
 
     layouts, index = active_layout()
-    keymap = Keymap(layouts[index])
+    keymap = Keymap(layouts[index or 0])
     mice = find_mice()
     if not mice:
         print("No supported mouse found.")

@@ -31,14 +31,16 @@ def rules(extra: Iterable[tuple[int, int]] = ()) -> str:
 
 
 def install(extra: Iterable[tuple[int, int]] = ()) -> bool:
-    """Install the rules through the desktop's password dialog. False if the user cancelled."""
+    """Install the rules through the desktop's password dialog. False if the user closed it."""
     if not shutil.which("pkexec"):
         raise MouseError("pkexec is not installed. Install the rule by hand as described in the "
                          "README.")
     done = subprocess.run(["pkexec", "/bin/sh", "-c", _INSTALL], input=rules(extra), text=True,
                           capture_output=True)
-    if done.returncode in (126, 127):  # dialog dismissed / not authorised
+    if done.returncode == 126:
         return False
     if done.returncode:
-        raise MouseError(f"Could not set up access: {done.stderr.strip() or 'unknown error'}")
+        reason = " ".join(done.stderr.split()) or "unknown error"
+        raise MouseError(f"Could not set up access: {reason.rstrip('.')}. The README describes how "
+                         "to do it by hand.")
     return True

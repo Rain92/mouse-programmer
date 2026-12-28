@@ -16,6 +16,7 @@ class Model:
     name: str
     open: Callable[[object], Driver]
     known: bool = True  # False: recognised by its protocol only
+    also: tuple[str, ...] = ()  # other USB IDs of the same mouse
 
 
 def _redragon(name: str, variant, known: bool = True) -> Model:
@@ -27,8 +28,10 @@ MODELS = {
     (0x04D9, 0xFC55): _redragon("E-YOOSO X-39 / UtechSmart Venus MMO", HOLTEK_X39),
     (0x04D9, 0xFC4D): _redragon("Redragon M908 Impact", REDRAGON_M908),
     # the same controller sits in several mice, which cannot be told apart over USB
-    (0x25A7, 0xFA08): Model("Venus Pro / Redragon M913 / E-YOOSO X-33", CompxDriver),
-    (0x25A7, 0xFA07): Model("Venus Pro / Redragon M913 / E-YOOSO X-33 (wireless)", CompxDriver),
+    (0x25A7, 0xFA08): Model("Venus Pro / Redragon M913 / E-YOOSO X-33", CompxDriver,
+                            also=("25a7:fa07",)),
+    (0x25A7, 0xFA07): Model("Venus Pro / Redragon M913 / E-YOOSO X-33 (wireless)", CompxDriver,
+                            also=("25a7:fa08",)),
 }
 _CLONE = _redragon("12-button mouse (untested model)", UNKNOWN_CLONE, known=False)
 
@@ -47,6 +50,11 @@ def _is_compx(descriptor: bytes) -> bool:
 class FoundMouse:
     node: HidNode
     model: Model
+
+    @property
+    def usb_ids(self) -> tuple[str, ...]:
+        """Every USB ID this mouse goes by, the current one first."""
+        return self.node.usb_id, *self.model.also
 
     def open(self) -> Driver:
         return self.model.open(HidrawTransport(self.node.path))

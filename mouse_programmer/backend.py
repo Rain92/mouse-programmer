@@ -16,7 +16,8 @@ from .drivers import FoundMouse, find_mice
 from .drivers.base import (EFFECTS, OTHER_BUTTONS, SIDE_BUTTONS, Changes, Driver, DpiSettings,
                            DpiStage, Light, MouseState)
 from .hid import MouseError, MouseGone
-from .keys import MODIFIER_USAGES, Keymap, Layout, configured_layouts, usage_from_scancode
+from .keys import (MODIFIER_USAGES, US_POSITIONS, Keymap, Layout, configured_layouts,
+                   gnome_active_index, usage_from_scancode)
 
 SEARCH_INTERVAL_MS = 1000
 
@@ -28,10 +29,11 @@ class Backend(QObject):
     dpiChanged = Signal()
     countChanged = Signal()
     message = Signal(str, bool)  # text, is it an error?
+    saved = Signal()
     _finished = Signal(object)
 
     def __init__(self, find: Callable[[], list[FoundMouse]] = find_mice,
-                 layouts: Callable[[], tuple[list[Layout], int]] | None = None,
+                 layouts: Callable[[], tuple[list[Layout], int | None]] | None = None,
                  threaded: bool = True, backup_root=None, parent=None):
         super().__init__(parent)
         self._find = find
@@ -45,12 +47,15 @@ class Backend(QObject):
         self._mouse: FoundMouse | None = None
         self._driver: Driver | None = None
         self._state: MouseState | None = None
-        self._changes = Changes()
+        self._changes = Changes()   # kept while the mouse is away, see _changes_for
+        self._changes_for: tuple[str, ...] = ()  # USB IDs of the mouse they were made for
         self._profile = 0
         self._button = 0
         self._draft = (0, 0)        # modifiers and key shown in the shortcut builder
         self._recording = False
         self._held = 0
+        self._refused: set[int] = set()  # held keys that the mouse cannot send as modifiers
+        self._watching = False
         self._keymap = Keymap()
         self._other_keymaps: list[Keymap] = []
         self._layout_note = ""
@@ -104,33 +109,42 @@ class Backend(QObject):
         if self._mouse and any(m.node == self._mouse.node for m in mice):
             if self._status == "locked" and self._mouse.node.accessible:
                 self._load()
-            elif self._status == "ready":
-                self._follow_mouse()
-            return
+            if self._status != "ready" or self._follow_mouse():
+                return
+            # plugged out and in again under the same name: the old connection is of no use
         self._close()
-        self._changes = Changes()
         self._mouse = mice[0] if mice else None
         if self._mouse is None:
             self._set_status("none")
-        elif not self._mouse.node.accessible:
+            return
+        if self._mouse.node.usb_id not in self._changes_for:
+            self._changes = Changes()
+        self._changes_for = self._mouse.usb_ids
+        if not self._mouse.node.accessible:
             self._set_status("locked")
         else:
             self._load()
 
-    def _follow_mouse(self) -> None:
-        """Notice that the profile or DPI stage was switched with the buttons on the mouse."""
+    def _follow_mouse(self) -> bool:
+        """Notice that the profile or DPI stage was switched with the buttons on the mouse.
+
+        False if the connection to the mouse is lost.
+        """
         try:
             state = self._driver.poll()
+        except MouseGone:
+            return False
         except MouseError:
-            return  # if it is gone for good, the next search notices
+            return True
         if state is None:
-            return
+            return True
         following = self._profile == self._state.active_profile and not self._changes
         self._state = state
         if following and not self._recording and self._profile != state.active_profile:
             self._profile = state.active_profile
             self._select(self._button)
         self._refresh()
+        return True
 
     def _close(self) -> None:
         if self._driver:
@@ -145,9 +159,8 @@ class Backend(QObject):
 
     @Slot()
     def reload(self) -> None:
-        """Read the mouse again and forget unsaved changes."""
+        """Read the mouse again. Unsaved changes stay."""
         if self._mouse and self._status in ("ready", "failed"):
-            self._changes = Changes()
             self._load()
 
     def _load(self) -> None:
@@ -165,12 +178,27 @@ class Backend(QObject):
 
         def done(result):
             self._driver, self._state = result
+            self._drop_stored_changes()
             self.optionsChanged.emit()
-            self._profile = self._state.active_profile
+            if not self._changes or self._profile >= len(self._state.buttons):
+                self._profile = self._state.active_profile
             self._select(min(self._button, len(self._state.buttons[self._profile]) - 1))
             self._set_status("ready")
 
         self._run(work, done, lambda error: self._set_status("failed", str(error)))
+
+    def _drop_stored_changes(self) -> None:
+        """After reading the mouse: forget changes that are on it already or do not fit it."""
+        state, old = self._state, self._changes
+        self._changes = Changes(
+            {(p, n): action for (p, n), action in old.buttons.items()
+             if p < len(state.buttons) and n < len(state.buttons[p])
+             and action != state.buttons[p][n]},
+            {p: dpi for p, dpi in old.dpi.items()
+             if p < len(state.dpi) and len(dpi.stages) == len(state.dpi[p].stages)
+             and dpi.on_mouse_using(state.dpi[p].active) != state.dpi[p]},
+            {p: light for p, light in old.light.items()
+             if p < len(state.light) and light != state.light[p]})
 
     @Slot()
     def unlock(self) -> None:
@@ -216,11 +244,29 @@ class Backend(QObject):
     @Slot()
     def refreshLayout(self) -> None:
         """Follow the keyboard layout that is active on the desktop."""
-        layouts, index = self._layouts()
-        layout = layouts[min(index, len(layouts) - 1)]
+        self._use_layout(self._layouts())
+
+    @Slot()
+    def watchLayout(self) -> None:
+        """The same, but without holding up the window; called again and again."""
+        def done(found):
+            self._watching = False
+            self._use_layout(found)
+
+        def failed(_error):
+            self._watching = False
+
+        if not self._watching:
+            self._watching = True
+            self._run(self._layouts, done, failed)
+
+    def _use_layout(self, found: tuple[list[Layout], int | None]) -> None:
+        layouts, index = found
+        layout = layouts[min(index or 0, len(layouts) - 1)]
         note = ""
         if len(layouts) > 1:
-            note = f"Key names follow your active keyboard layout ({describe_layout(layout)})."
+            which = "first" if index is None else "active"
+            note = f"Key names follow your {which} keyboard layout ({describe_layout(layout)})."
         if layout != self._keymap.layout or note != self._layout_note:
             self._keymap, self._layout_note = Keymap(layout), note
             self._other_keymaps = [Keymap(other) for other in dict.fromkeys(layouts)
@@ -277,7 +323,8 @@ class Backend(QObject):
         self._button = button
         self._recording, self._held = False, 0
         action = self._action(button) if self._state else OFF
-        self._draft = (action.mods, action.key) if action.kind == "keys" else (0, 0)
+        self._draft = (actions.without_sides(action.mods), action.key) \
+            if action.kind == "keys" else (0, 0)
 
     def _action(self, button: int) -> Action:
         stored = self._state.buttons[self._profile][button]
@@ -359,12 +406,18 @@ class Backend(QObject):
             self._assign_draft(self._draft[0], usage)
 
     def _presets(self) -> list[tuple[str, str, Action]]:
-        found = []
-        for icon, label, mods, key in PRESETS:
-            usage = self._keymap.usage_for(key) if isinstance(key, str) else key
-            if usage:
-                found.append((icon, label, actions.shortcut(mods, usage)))
-        return found
+        return [(icon, label, actions.shortcut(mods, self._position(key) if isinstance(key, str)
+                                               else key))
+                for icon, label, mods, key in PRESETS]
+
+    def _position(self, letter: str) -> int:
+        """The key for a letter in a shortcut.
+
+        Where the layout has no Latin letters, as in Russian or Greek, applications go by the
+        user's other layouts or the US one.
+        """
+        found = (keymap.usage_for(letter) for keymap in (self._keymap, *self._other_keymaps))
+        return next(filter(None, found), US_POSITIONS[letter])
 
     @Property(list, notify=optionsChanged)
     def presets(self) -> list:
@@ -379,6 +432,7 @@ class Backend(QObject):
 
     @Slot(int)
     def choosePreset(self, index: int) -> None:
+        self.refreshLayout()  # it may have been switched a moment ago
         self._assign(self._presets()[index][2])
 
     @Property(list, notify=optionsChanged)
@@ -421,7 +475,7 @@ class Backend(QObject):
     @Slot()
     def startRecording(self) -> None:
         if self._status == "ready":
-            self._recording, self._held = True, 0
+            self._recording, self._held, self._refused = True, 0, set()
             self.changed.emit()
 
     @Slot()
@@ -430,22 +484,36 @@ class Backend(QObject):
             self._recording, self._held = False, 0
             self.changed.emit()
 
+    def _modifier(self, usage: int | None) -> int:
+        """Modifier bit of a key, 0 if it is none. Neo has a second AltGr (Mod4) on the left."""
+        if usage in MODIFIER_USAGES:
+            return MODIFIER_USAGES[usage]
+        twin = self._keymap.is_layout_shift(usage) \
+            and self._keymap.label(usage) == self._keymap.modifier_label(actions.ALTGR)
+        return actions.ALTGR if twin else 0
+
     @Slot(int)
     def keyPressed(self, scan_code: int) -> None:
         usage = usage_from_scancode(scan_code)
         if not self._recording or usage is None:
             return
-        allowed = self._driver.capabilities.modifiers
-        if usage in MODIFIER_USAGES:
-            self._held |= MODIFIER_USAGES[usage] & allowed
+        bit = self._modifier(usage)
+        if bit & self._driver.capabilities.modifiers:
+            self._held |= bit
             self.changed.emit()
-        elif not self._keymap.is_layout_shift(usage):
+        elif bit or self._keymap.is_layout_shift(usage):
+            self._refused.add(usage)
+            self.message.emit(f"This mouse cannot send {self._keymap.label(usage)}. "
+                              "Press a shortcut without it.", True)
+        elif not self._refused:
             self._recording = False
             self._assign_draft(self._held, usage)
 
     @Slot(int)
     def keyReleased(self, scan_code: int) -> None:
-        bit = MODIFIER_USAGES.get(usage_from_scancode(scan_code), 0)
+        usage = usage_from_scancode(scan_code)
+        self._refused.discard(usage)
+        bit = self._modifier(usage)
         if not self._recording or not self._held & bit:
             return
         if self._held == bit and self._driver.capabilities.lone_modifier:
@@ -529,7 +597,8 @@ class Backend(QObject):
         return bool(self._state and self._state.dpi)
 
     def _dpi(self) -> DpiSettings:
-        return self._changes.dpi.get(self._profile, self._state.dpi[self._profile])
+        stored = self._state.dpi[self._profile]
+        return self._changes.dpi.get(self._profile, stored).on_mouse_using(stored.active)
 
     @Property(list, notify=dpiChanged)
     def dpiStages(self) -> list:
@@ -546,10 +615,14 @@ class Backend(QObject):
     def _set_dpi(self, dpi: DpiSettings) -> None:
         if self._status != "ready":
             return
-        if dpi == self._state.dpi[self._profile]:
+        stored = self._state.dpi[self._profile]
+        if dpi == stored:
             self._changes.dpi.pop(self._profile, None)
         else:
-            self._changes.dpi[self._profile] = dpi
+            # The DPI buttons may switch the stage until this is saved. That should not be undone
+            # unless a different stage was chosen here.
+            self._changes.dpi[self._profile] = \
+                replace(dpi, active=None) if dpi.active == stored.active else dpi
         self.dpiChanged.emit()
         self.countChanged.emit()
 
@@ -592,16 +665,36 @@ class Backend(QObject):
             self._store(lambda: driver.apply(changes, store.save), "Saved to the mouse.")
 
     def _backup_store(self) -> BackupStore:
-        return BackupStore(self._mouse.node.usb_id, self._backup_root)
+        return BackupStore(self._mouse.usb_ids, self._backup_root)
 
     def _store(self, work: Callable[[], MouseState], success: str) -> None:
         self.stopRecording()
+        driver = self._driver
 
-        def done(state):
-            self._state, self._changes = state, Changes()
+        def attempt():
+            try:
+                return work(), None
+            except MouseGone:
+                raise
+            except MouseError as error:
+                try:
+                    return driver.load(), error  # some of it may have been stored
+                except MouseGone:
+                    raise
+                except MouseError:
+                    raise error from None
+
+        def done(result):
+            self._state, error = result
+            if error:
+                self._drop_stored_changes()
+            else:
+                self._changes = Changes()
             self._select(self._button)
             self._set_status("ready")
-            self.message.emit(success, False)
+            self.message.emit(str(error) if error else success, bool(error))
+            if not error:
+                self.saved.emit()
 
         def failed(error):
             self._set_status("ready")
@@ -612,7 +705,7 @@ class Backend(QObject):
                 self._set_status("none")
 
         self._set_status("saving")
-        self._run(work, done, failed)
+        self._run(attempt, done, failed)
 
     @Property(list, notify=countChanged)
     def backups(self) -> list:
@@ -637,8 +730,8 @@ def describe_layout(layout: Layout) -> str:
     return f"{layout.layout} {layout.variant}".strip()
 
 
-def active_layout() -> tuple[list[Layout], int]:
-    """Configured layouts and the index of the one in use (KDE can tell; otherwise the first)."""
+def active_layout() -> tuple[list[Layout], int | None]:
+    """Configured layouts and the index of the one in use, None if the desktop does not tell."""
     layouts = configured_layouts()
     if len(layouts) > 1:
         from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
@@ -648,4 +741,5 @@ def active_layout() -> tuple[list[Layout], int]:
         reply = QDBusConnection.sessionBus().call(call, QDBus.CallMode.Block, 300)
         if reply.type() == QDBusMessage.MessageType.ReplyMessage and reply.arguments():
             return layouts, int(reply.arguments()[0])
+        return layouts, gnome_active_index(layouts)
     return layouts, 0

@@ -166,6 +166,11 @@ class CompxDriver(Driver):
         self._read_all()
         return self._state()
 
+    def poll(self) -> None:
+        # nothing to follow, but reading shows whether the connection is still alive
+        while self._io.read_input(0):
+            pass
+
     def _state(self) -> MouseState:
         return MouseState(buttons=(tuple(self._decode(i) for i in BUTTON_INDEX),),
                           light=(self._decode_light(),))
